@@ -30,6 +30,7 @@ from custom_components.savantaudio.media_player import (
 
 from .const import (
     CONF_NUMBER,
+    CONF_SERIAL_URL,
     DEFAULT_NAME,
     DEFAULT_PORT,
     DEFAULT_SOURCE,
@@ -141,6 +142,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
         # options flow is instantiated.
         self._updated_sources = {}
         self._updated_zones = {}
+        self._serial_url = ""
 
     async def async_step_init(
         self, user_input: Dict[str, Any] = None
@@ -162,7 +164,29 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
         for zone_id in ZONE_RANGE:
             if str(zone_id) not in self._updated_zones:
                 self._updated_zones[str(zone_id)] = {CONF_NUMBER: zone_id, CONF_NAME: f'Zone {zone_id}', CONF_ENABLED: False, DEFAULT_SOURCE: None}
-        return await self.async_step_sources()
+        self._serial_url = config.get(CONF_SERIAL_URL) or ""
+        return await self.async_step_connection()
+
+    async def async_step_connection(
+        self, user_input: Dict[str, Any] = None
+    ) -> Dict[str, Any]:
+        """Choose an optional serial line to the switch; TCP stays the fallback."""
+        if user_input is not None:
+            self._serial_url = (user_input.get(CONF_SERIAL_URL) or "").strip()
+            return await self.async_step_sources()
+
+        return self.async_show_form(
+            step_id="connection",
+            data_schema=vol.Schema(
+                {
+                    # A suggested value rather than a default, so the field can be cleared.
+                    vol.Optional(
+                        CONF_SERIAL_URL,
+                        description={"suggested_value": self._serial_url},
+                    ): cv.string,
+                }
+            ),
+        )
 
     async def async_step_sources(
         self, user_input: Dict[str, Any] = None
@@ -327,7 +351,11 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                 # instance.
                 return self.async_create_entry(
                     title="",
-                    data={CONF_ZONES: new_zones, CONF_SOURCES: self._updated_sources},
+                    data={
+                        CONF_ZONES: new_zones,
+                        CONF_SOURCES: self._updated_sources,
+                        CONF_SERIAL_URL: self._serial_url,
+                    },
                 )
 
         zones_list = {}

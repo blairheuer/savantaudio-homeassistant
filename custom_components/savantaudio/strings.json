@@ -36,6 +36,13 @@
       "invalid_unique_id": "Impossible to determine a valid unique id for the device"
     },
     "step": {
+      "connection": {
+        "title": "Serial port",
+        "description": "Optional: a serial line to the switch's RS-232 port, such as an ESPHome serial proxy (esphome-hass://esphome/ENTRY_ID?port_name=RS-232+Port+1, where ENTRY_ID is the ESPHome device's config entry). Home Assistant then reads routes every 5 seconds without using the network port. Leave it empty to use the network port only. If the serial port stops working, the network port takes over.",
+        "data": {
+          "serial_url": "Serial port URL"
+        }
+      },
       "sources": {
         "data": {
           "enable_input_1": "Input 1",

@@ -20,6 +20,7 @@ from savantaudio import client as sa
 
 from custom_components.savantaudio.const import (
     CONF_NUMBER,
+    CONF_SERIAL_URL,
     CONF_SOURCES,
     CONF_ZONES,
     DEFAULT_SOURCE,
@@ -28,7 +29,9 @@ from custom_components.savantaudio.const import (
 from custom_components.savantaudio.coordinator import (
     IDLE_INTERVAL,
     LIGHT_READS_PER_FULL_READ,
+    SERIAL_READS_PER_IDLE_LEVEL_READ,
     ROUTED_INTERVAL,
+    SERIAL_INTERVAL,
 )
 
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
@@ -136,7 +139,7 @@ class FakeSwitch:
         return [c for c in self.commands if "-set" in c]
 
 
-def make_entry(port):
+def make_entry(port, serial_url=None):
     sources = {
         "1": {CONF_NAME: "Sonos 1", CONF_ENABLED: True},
         "2": {CONF_NAME: "Sonos 2", CONF_ENABLED: True},
@@ -161,7 +164,11 @@ def make_entry(port):
         domain=DOMAIN,
         unique_id="sn41178615",
         data={CONF_HOST: "127.0.0.1", CONF_PORT: port, CONF_NAME: "Savant"},
-        options={CONF_SOURCES: sources, CONF_ZONES: zones},
+        options={
+            CONF_SOURCES: sources,
+            CONF_ZONES: zones,
+            **({CONF_SERIAL_URL: serial_url} if serial_url else {}),
+        },
     )
 
 
@@ -850,3 +857,146 @@ async def test_config_flow_reports_a_dead_switch(hass, fake):
     )
     assert result["type"] == "abort"
     assert result["reason"] == "cannot_connect"
+
+
+# A serial line to the switch: serialx's socket:// backend against a second fake.
+
+
+@pytest.fixture
+async def line(socket_enabled):
+    switch = FakeSwitch()
+    await switch.start()
+    yield switch
+    await switch.stop()
+
+
+async def set_up(hass, config_entry):
+    config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert config_entry.state is ConfigEntryState.LOADED
+    await settle(hass)
+
+
+@pytest.fixture
+async def serial_entry(hass, fake, line):
+    config_entry = make_entry(fake.port, f"socket://127.0.0.1:{line.port}")
+    await set_up(hass, config_entry)
+    yield config_entry
+    await hass.config_entries.async_unload(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+
+def level_reads(commands):
+    """The zones whose levels a batch of commands read, in order."""
+    return [int(c.removeprefix("aoutput-vol-get")) for c in commands if c.startswith("aoutput-vol-get")]
+
+
+async def test_serial_line_is_held_open_and_tcp_is_never_used(hass, fake, line, serial_entry):
+    assert coordinator_of(hass).update_interval == SERIAL_INTERVAL
+    assert hass.states.get(KITCHEN).attributes["source"] == "Sonos 1"
+    assert (line.connections, line.open_now) == (1, 1)
+    assert fake.connections == 0
+
+    await scheduled_read(hass)
+    await call(hass, "turn_off", KITCHEN)
+    assert line.connections == 1
+    assert fake.connections == 0
+    assert coordinator_of(hass).update_interval == SERIAL_INTERVAL
+
+
+async def test_serial_polls_every_5_seconds(hass, fake, line, serial_entry):
+    reads = line.commands.count("switch-get5")
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=4))
+    await settle(hass)
+    assert line.commands.count("switch-get5") == reads
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=5, milliseconds=100))
+    await wait_for(hass, lambda: line.commands.count("switch-get5") == reads + 1)
+
+
+async def test_serial_reads_routed_levels_and_one_idle_zone_a_minute(hass, fake, line, serial_entry):
+    # Setup read every zone's levels once.
+    assert sorted(level_reads(line.commands)) == [5, 6, 13]
+    assert SERIAL_READS_PER_IDLE_LEVEL_READ * SERIAL_INTERVAL == timedelta(minutes=1)
+    batches = []
+    for _ in range(2 * SERIAL_READS_PER_IDLE_LEVEL_READ):
+        before = len(line.commands)
+        await scheduled_read(hass)
+        batch = line.commands[before:]
+        assert [c for c in batch if c.startswith("switch-get")] == [
+            "switch-get5", "switch-get6", "switch-get13"
+        ]
+        batches.append(level_reads(batch))
+    # Kitchen (6) is routed, so it's read every time; the idle zones once a
+    # minute, in turn.
+    quiet = [[6]] * (SERIAL_READS_PER_IDLE_LEVEL_READ - 1)
+    assert batches == quiet + [[5, 6]] + quiet + [[6, 13]]
+
+
+async def read_levels(hass, line):
+    before = len(line.commands)
+    await scheduled_read(hass)
+    return sorted(level_reads(line.commands[before:]))
+
+
+async def test_serial_reads_a_zone_s_levels_as_its_route_changes_and_once_more(hass, fake, line, serial_entry):
+    # The host starts Dining.
+    line.links[5] = 2
+    line.volume[5] = -20
+    assert await read_levels(hass, line) == [5, 6]
+    dining = hass.states.get(DINING)
+    assert dining.state == "on"
+    assert dining.attributes["volume_db"] == -20
+
+    # It stops Dining, then sets its level just after the read.
+    line.links[5] = 0
+    assert await read_levels(hass, line) == [5, 6]
+    assert hass.states.get(DINING).state == "off"
+    line.volume[5] = -24
+    assert await read_levels(hass, line) == [5, 6]
+    assert hass.states.get(DINING).attributes["volume_db"] == -24
+
+    # Then Dining's levels wait for its turn.
+    assert await read_levels(hass, line) == [6]
+
+
+async def test_unload_closes_the_serial_line(hass, fake, line, serial_entry):
+    await hass.config_entries.async_unload(serial_entry.entry_id)
+    await hass.async_block_till_done()
+    await wait_for(hass, lambda: line.open_now == 0)
+
+
+async def test_serial_line_that_will_not_open_falls_back_to_tcp(hass, fake):
+    spare = FakeSwitch()
+    await spare.start()
+    port = spare.port
+    await spare.stop()  # nothing listens here now
+
+    config_entry = make_entry(fake.port, f"socket://127.0.0.1:{port}")
+    with patch.object(sa, "SERIAL_RETRY_INTERVAL", 3600):
+        await set_up(hass, config_entry)
+        assert hass.states.get(KITCHEN).attributes["source"] == "Sonos 1"
+        assert fake.connections >= 1
+        assert fake.open_now == 0
+        # The old TCP pace: Kitchen is routed.
+        assert coordinator_of(hass).update_interval == ROUTED_INTERVAL
+        await hass.config_entries.async_unload(config_entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_options_flow_keeps_and_changes_the_serial_url(hass, fake, line, serial_entry):
+    flow = await hass.config_entries.options.async_init(serial_entry.entry_id)
+    assert flow["step_id"] == "connection"
+    schema = flow["data_schema"].schema
+    key = next(k for k in schema if k == CONF_SERIAL_URL)
+    assert key.description["suggested_value"] == f"socket://127.0.0.1:{line.port}"
+
+    result = await hass.config_entries.options.async_configure(
+        flow["flow_id"], {CONF_SERIAL_URL: "  esphome-hass://esphome/abc?port_name=RS-232+Port+1  "}
+    )
+    while result["type"] == "form":
+        result = await hass.config_entries.options.async_configure(result["flow_id"], {})
+    assert result["type"] == "create_entry"
+    await hass.async_block_till_done()
+    assert serial_entry.options[CONF_SERIAL_URL] == "esphome-hass://esphome/abc?port_name=RS-232+Port+1"
+    assert serial_entry.options[CONF_ZONES]["savant_kitchen"][CONF_NUMBER] == 6

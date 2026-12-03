@@ -12,6 +12,9 @@ DEFAULT_PORT = 8085
 DEFAULT_NAME = "Savant"
 DEFAULT_SOURCE = "default"
 CONF_NUMBER = "number"
+# A serialx URL for the switch's RS-232 port, e.g. an ESPHome serial proxy:
+# esphome-hass://esphome/<ESPHome entry id>?port_name=RS-232+Port+1
+CONF_SERIAL_URL = "serial_url"
 
 SOURCE_RANGE = range(1,33)
 ZONE_RANGE = range(1,21)

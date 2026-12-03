@@ -39,6 +39,25 @@ are in use, naming them, and choosing a default source per zone. Entities are
 created for enabled outputs only, so a freshly added integration shows a device
 with no entities until this flow is completed.
 
+### Serial line (optional)
+
+The wizard's first step takes a serial port URL for the switch's RS-232 port, such
+as an ESPHome serial proxy on a Home Assistant Connect AUX-2:
+
+    esphome-hass://esphome/<ESPHome config entry id>?port_name=RS-232+Port+1
+
+Wiring: the switch's RJ45 pin 4 is ground, 5 receive and 6 transmit; it runs at
+19200 baud, 8N1, which the integration sets when it opens the port. Over a serial
+line nothing competes with the Savant host for the network port, so every route
+is read every 5 seconds, with the levels of routed zones and of any zone just
+started or stopped. Savant only changes the level of a routed zone, so an idle
+zone's levels are read once a minute, one zone in turn. The switch never
+announces route or level changes, on either port. The line
+stays open, and replies that don't answer the command just sent are dropped. If
+the serial port won't open or stops answering, the integration uses the network
+port at its usual pace and tries serial again a minute later. Leave the field
+empty to use the network port only.
+
 ## Configuration YAML
 
 Adding a `savantaudio:` block to `configuration.yaml` has **no effect**. The

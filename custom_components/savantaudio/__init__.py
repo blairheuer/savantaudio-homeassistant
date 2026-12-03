@@ -12,6 +12,7 @@ import savantaudio.client as sa
 
 from .const import (
     CONF_NUMBER,
+    CONF_SERIAL_URL,
     CONF_SOURCES,
     CONF_ZONES,
     DEFAULT_PORT,
@@ -42,15 +43,21 @@ async def async_setup_entry(
         for zone in config.get(CONF_ZONES, {}).values()
         if zone.get(CONF_ENABLED, True)
     )
-    coordinator = SavantAudioCoordinator(
-        hass,
-        entry,
-        sa.Switch(host=config[CONF_HOST], port=config.get(CONF_PORT, DEFAULT_PORT)),
-        outputs,
+    switch = sa.Switch(
+        host=config[CONF_HOST],
+        port=config.get(CONF_PORT, DEFAULT_PORT),
+        # A serial line to the switch, if any; TCP stays the fallback.
+        serial_url=config.get(CONF_SERIAL_URL) or None,
     )
+    coordinator = SavantAudioCoordinator(hass, entry, switch, outputs)
     # Raises ConfigEntryNotReady if the switch isn't answering, so Home Assistant
     # keeps retrying instead of leaving the zones gone until a manual reload.
-    await coordinator.async_config_entry_first_refresh()
+    try:
+        await coordinator.async_config_entry_first_refresh()
+    except BaseException:
+        # A serial line stays open between reads; don't leave this one behind.
+        await switch.close()
+        raise
     entry.runtime_data = coordinator
 
     hass.data[DOMAIN][entry.entry_id] = config
@@ -77,6 +84,7 @@ async def async_unload_entry(
     # Remove config entry from domain.
     if unload_ok:
         hass.data[DOMAIN].pop(entry.entry_id)
+        await entry.runtime_data.switch.close()
 
     return unload_ok
 
